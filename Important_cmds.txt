@@ -1,0 +1,43 @@
+Create:
+
+$body = @{
+    user_id = 103
+    channel = "email"
+    recipient = "user@example.com"
+    message = "Your order has been delivered!"
+} | ConvertTo-Json
+
+$response = Invoke-RestMethod -Uri "http://127.0.0.1:5000/api/v1/notifications" -Method POST -ContentType "application/json" -Body $body
+
+$response
+
+$id = $response.notification_id
+-------------------------------------------------------------------
+Read:
+
+Invoke-RestMethod -Uri "http://127.0.0.1:5000/api/v1/notifications/$id" -Method GET
+-------------------------------------------------------------------
+Update:
+
+$body = @{
+    status = "SENT"
+} | ConvertTo-Json
+
+Invoke-RestMethod -Uri "http://127.0.0.1:5000/api/v1/notifications/$id" -Method PATCH -ContentType "application/json" -Body $body | ConvertTo-Json -Depth 5
+-------------------------------------------------------------------
+Delete:
+
+Invoke-RestMethod -Uri "http://127.0.0.1:5000/api/v1/notifications/$id" -Method DELETE
+-------------------------------------------------------------------
+Get all Notifications:
+
+Invoke-RestMethod -Uri "http://127.0.0.1:5000/api/v1/notifications" -Method GET | ConvertTo-Json -Depth 5
+-------------------------------------------------------------------
+Pagination
+
+Invoke-RestMethod "http://127.0.0.1:5000/api/v1/notifications?page=1&limit=2" | ConvertTo-Json -Depth 5
+-------------------------------------------------------------------
+Find by status
+
+Invoke-RestMethod "http://127.0.0.1:5000/api/v1/notifications?status=FAILED" | ConvertTo-Json -Depth 5
+-------------------------------------------------------------------

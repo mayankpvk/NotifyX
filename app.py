@@ -1,0 +1,276 @@
+
+from flask import Flask, request
+import uuid
+import psycopg
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
+app = Flask(__name__)
+
+def get_db_connection():
+    return psycopg.connect(
+        host=os.getenv("DB_HOST"),
+        dbname=os.getenv("DB_NAME"),
+        user=os.getenv("DB_USER"),
+        password=os.getenv("DB_PASSWORD"),
+        port=os.getenv("DB_PORT")
+    )
+
+# Home endpoint
+@app.route("/", methods=["GET"])
+def home():
+    return {
+        "message": "Welcome to NotifyX!",
+        "status": "Running",
+        "version": "1.0"
+    }
+
+# Health endpoint
+@app.route("/health", methods=["GET"])
+def health():
+    return {
+        "service": "NotifyX",
+        "health": "Healthy"
+    }
+
+# Create notification endpoint
+@app.route("/api/v1/notifications", methods=["POST"])
+def create_notification():
+
+    # Read JSON data sent by the client
+    data = request.get_json()
+
+    # Validate required fields
+    required_fields = ["user_id", "channel", "recipient", "message"]
+
+    if not data:
+        return {"error": "Request body must contain JSON"}, 400
+
+    for field in required_fields:
+        if field not in data:
+            return {"error": f"Missing required field: {field}"}, 400
+
+    # Generate a unique notification ID
+    notification_id = str(uuid.uuid4())
+
+    try:
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+
+                cur.execute("""
+                    insert into notifications (id, user_id, channel, recipient, message, status)
+                    values (%s,%s,%s,%s,%s,%s)
+                    """, (
+                        notification_id,
+                        data["user_id"],
+                        data["channel"],
+                        data["recipient"],
+                        data["message"],
+                        "PENDING"
+                    ))
+
+                conn.commit()
+
+                return {
+                    "message": "Notification created successfully",
+                    "notification_id": notification_id,
+                    "status": "PENDING"
+                }, 201
+    except Exception as e:
+        return {"error": str(e)}, 500
+
+@app.route("/api/v1/notifications/<notification_id>", methods=["GET"])
+def get_notification(notification_id):
+
+    try:
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+
+                cur.execute("""
+                    SELECT id, user_id, channel, recipient,
+                           message, status, created_at
+                    FROM notifications
+                    WHERE id = %s
+                """, (notification_id,))
+
+                row = cur.fetchone()
+
+        if row is None:
+            return {"error": "Notification not found"}, 404
+
+        return {
+            "notification": {
+                "id": str(row[0]),
+                "user_id": row[1],
+                "channel": row[2],
+                "recipient": row[3],
+                "message": row[4],
+                "status": row[5],
+                "created_at": row[6].isoformat() if row[6] else None
+            }
+        }, 200
+
+    except Exception as e:
+        return {"error": str(e)}, 500
+
+@app.route("/api/v1/notifications", methods = ["GET"])
+def get_all_notifications():
+
+    VALID_STATUSES = ["PENDING", "SENT", "FAILED"]
+
+    #Get inputs from url
+    page = request.args.get("page", 1, type=int)
+    limit = request.args.get("limit", 10, type=int)
+    status = request.args.get("status")
+
+    #Status Validation
+    if status:
+        status = status.upper()
+
+        if status not in VALID_STATUSES:
+            return {
+                "error": "Invalid status",
+                "allowed_statuses": VALID_STATUSES
+            }, 400
+
+    #Page and Limit Validation
+    if page < 1:
+        return {"error": "Page must be greater than 0"}, 400
+
+    if limit < 1 or limit > 100:
+        return {"error": "Limit must be between 1 and 100"}, 400
+
+    offset = (page - 1) * limit
+
+    try:
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                if status:      #If the URL contains Status
+                    cur.execute("""
+                        select id, user_id, channel, recipient, message, status, created_at
+                        from notifications
+                        where status = %s
+                        order by created_at desc
+                        limit %s offset %s
+                    """, (status, limit, offset))
+                else:           #If the URL doesnt contain Status
+                    cur.execute("""
+                        select id, user_id, channel, recipient, message, status, created_at
+                        from notifications
+                        order by created_at desc
+                        limit %s offset %s
+                    """, (limit, offset))                
+
+                rows = cur.fetchall()
+
+        notifications = []      #List for all Notifications     
+
+        for row in rows:
+            notifications.append({
+                "id": str(row[0]),
+                "user_id": row[1],
+                "channel": row[2],
+                "recipient": row[3],
+                "message": row[4],
+                "status": row[5],
+                "created_at": row[6].isoformat() if row[6] else None
+            })
+
+        return {
+            "notifications": notifications,
+            "total": len(notifications)
+        }, 200
+    
+    except Exception as e:
+        return {"error": str(e)}, 500
+
+@app.route("/api/v1/notifications/<notification_id>", methods=["PATCH"])
+def update_notification(notification_id):
+
+    data = request.get_json()       #Read the new status
+
+    if not data:
+        return {
+            "error": "Request body must contain JSON"
+        }, 400
+
+    try:
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+
+                cur.execute("""
+                    update notifications
+                    set status = %s
+                    where id = %s
+                    returning id, user_id, channel, recipient, message, status, created_at
+                """, (data["status"], notification_id))
+
+                row = cur.fetchone()
+
+                if row is None:         #If no notification is found
+                    conn.rollback()
+                    return {"error": "Notification not found"}, 404
+        
+                conn.commit()
+
+                notification = {
+                    "id": str(row[0]),
+                    "user_id": row[1],
+                    "channel": row[2],
+                    "recipient": row[3],
+                    "message" : row[4],
+                    "status" : row[5],
+                    "created_at" : row[6].isoformat() if row[6] else None
+                }
+
+                return {
+                    "message": "Notification update successfully!",
+                    "notification": notification
+                }, 200
+    
+    except Exception as e:
+        return {"error": str(e)}, 500
+
+@app.route("/api/v1/notifications/<notification_id>", methods=["DELETE"])
+def delete_notification(notification_id):
+
+    try:
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+
+                cur.execute("""
+                    DELETE FROM notifications
+                    WHERE id = %s
+                    RETURNING id
+                """, (notification_id,))
+
+                row = cur.fetchone()
+
+                if row is None:         #If no notification is found
+                    conn.rollback()
+                    return {"error": "Notification not found"}, 404
+
+                conn.commit()
+
+                return {
+                    "message": "Notification deleted successfully!",
+                    "notification_id": str(row[0])
+                }, 200
+
+    except Exception as e:
+        return {"error": str(e)}, 500
+
+try:
+    conn = get_db_connection()
+    print("Connected to PostgreSQL successfully!")
+
+    conn.close()
+
+except Exception as e:
+    print("Database connection failed:", e)
+
+if __name__ == "__main__":
+    app.run(debug=True)
+
