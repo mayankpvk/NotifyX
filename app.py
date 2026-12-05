@@ -6,6 +6,10 @@ import os
 from dotenv import load_dotenv
 from psycopg_pool import ConnectionPool
 import atexit
+import re
+
+VALID_STATUSES = ["PENDING", "SENT", "FAILED"]
+VALID_CHANNELS = ["email", "sms", "push"]
 
 load_dotenv()
 
@@ -76,6 +80,43 @@ def create_notification():
     # Generate a unique notification ID
     notification_id = str(uuid.uuid4())
 
+
+    #Validate Channel
+    channel = data["channel"].lower()
+
+    if channel not in VALID_CHANNELS:
+        return {
+            "error": "Invalid notification channel",
+            "allowed_channels": VALID_CHANNELS
+        }, 400
+
+    #Validate userID
+    if not isinstance(data["user_id"], int) or data["user_id"] <= 0:
+        return {"error": "user_id must be a positive integer"}, 400
+
+    #Validate recipient channel
+    recipient = data["recipient"].strip()
+    if channel == "email":
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", recipient):
+            return {"error": "Invalid email address"}, 400
+    
+    elif channel == "sms":
+        if not re.fullmatch(r"\+?[1-9]\d{7,14}", recipient):
+            return {"error": "Invalid phone number"}, 400
+    
+    elif channel == "push":
+        if len(recipient) < 10:
+            return {"error": "Invalid device token"}, 400
+
+    #Validate non empty messages
+    message = data["message"].strip()
+
+    if not message:
+        return {"error": "Message cannot be empty"}, 400
+
+    if len(message) > 5000:
+        return {"error": "Message cannot exceed 5000 characters"}, 400
+
     try:
         with pool.connection() as conn:
             with conn.cursor() as cur:
@@ -138,8 +179,6 @@ def get_notification(notification_id):
 
 @app.route("/api/v1/notifications", methods = ["GET"])
 def get_all_notifications():
-
-    VALID_STATUSES = ["PENDING", "SENT", "FAILED"]
 
     #Get inputs from url
     page = request.args.get("page", 1, type=int)
@@ -216,6 +255,11 @@ def update_notification(notification_id):
         return {
             "error": "Request body must contain JSON"
         }, 400
+
+    new_status = data["status"].upper()
+
+    if new_status not in VALID_STATUSES:
+        return {"error": "Invalid status"}, 400
 
     try:
         with pool.connection() as conn:
