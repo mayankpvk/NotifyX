@@ -246,6 +246,68 @@ def get_all_notifications():
     except Exception as e:
         return {"error": str(e)}, 500
 
+@app.route("/api/v1/users/<int:user_id>/notifications", methods=["GET"])
+def get_user_notifications(user_id):
+
+    page = request.args.get("page", 1, type=int)
+    limit = request.args.get("limit", 10, type=int)
+
+    if page < 1:
+        return {"error": "Page must be greater than 0"}, 400
+
+    if limit < 1 or limit > 100:
+        return {"error": "Limit must be between 1 and 100"}, 400
+
+    offset = (page - 1) * limit 
+    try:
+        with pool.connection() as conn:
+            with conn.cursor() as cur:
+
+                # Check whether user exists
+                cur.execute(
+                    "SELECT id FROM users WHERE id = %s",
+                    (user_id,)
+                )
+
+                user = cur.fetchone()
+
+                if user is None:
+                    return {"error": "User not found"}, 404
+
+                # Fetch user's notifications
+                cur.execute("""
+                    SELECT
+                        id, channel, recipient,
+                        message, status, created_at
+                    FROM notifications
+                    WHERE user_id = %s
+                    ORDER BY created_at DESC
+                    LIMIT %s OFFSET %s
+                """, (user_id, limit, offset))
+
+                rows = cur.fetchall()
+
+        notifications = []
+
+        for row in rows:
+            notifications.append({
+                "id": str(row[0]),
+                "channel": row[1],
+                "recipient": row[2],
+                "message": row[3],
+                "status": row[4],
+                "created_at": row[5].isoformat() if row[5] else None
+            })
+
+        return {
+            "user_id": user_id,
+            "count": len(notifications),
+            "notifications": notifications
+        }, 200
+
+    except Exception as e:
+        return {"error": str(e)}, 500
+
 @app.route("/api/v1/notifications/<notification_id>", methods=["PATCH"])
 def update_notification(notification_id):
 

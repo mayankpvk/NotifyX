@@ -1,10 +1,10 @@
 Create:
 
 $body = @{
-    user_id = 103
+    user_id = 2
     channel = "email"
-    recipient = "user@example.com"
-    message = "Your order has been delivered!"
+    recipient = "alice@example.com"
+    message = "Refund received, Thank you"
 } | ConvertTo-Json
 
 $response = Invoke-RestMethod -Uri "http://127.0.0.1:5000/api/v1/notifications" -Method POST -ContentType "application/json" -Body $body
@@ -15,7 +15,7 @@ $id = $response.notification_id
 -------------------------------------------------------------------
 Read:
 
-Invoke-RestMethod -Uri "http://127.0.0.1:5000/api/v1/notifications/$id" -Method GET
+Invoke-RestMethod -Uri "http://127.0.0.1:5000/api/v1/notifications/$id" -Method GET | ConvertTo-Json -Depth 5
 -------------------------------------------------------------------
 Update:
 
@@ -41,3 +41,6 @@ Find by status
 
 Invoke-RestMethod "http://127.0.0.1:5000/api/v1/notifications?status=FAILED" | ConvertTo-Json -Depth 5
 -------------------------------------------------------------------
+Get user notification
+
+Invoke-RestMethod "http://127.0.0.1:5000/api/v1/users/1/notifications?page=2&limit=3" | ConvertTo-Json -Depth 5
