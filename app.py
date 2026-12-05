@@ -64,6 +64,12 @@ def health():
 @app.route("/api/v1/notifications", methods=["POST"])
 def create_notification():
 
+    idempotency_key = request.headers.get("Idempotency_key")
+    if not idempotency_key:
+        return {
+            "error": "Idempotency key header is required"
+        }, 400
+
     # Read JSON data sent by the client
     data = request.get_json()
 
@@ -122,16 +128,46 @@ def create_notification():
             with conn.cursor() as cur:
 
                 cur.execute("""
-                    insert into notifications (id, user_id, channel, recipient, message, status)
-                    values (%s,%s,%s,%s,%s,%s)
+                    insert into notifications (id, user_id, channel, recipient, message, status, idempotency_key)
+                    values (%s,%s,%s,%s,%s,%s,%s)
+                    on conflict(idempotency_key)
+                    where idempotency_key is not null
+                    do nothing
+                    returning id
                     """, (
                         notification_id,
                         data["user_id"],
                         data["channel"],
                         data["recipient"],
                         data["message"],
-                        "PENDING"
+                        "PENDING",
+                        idempotency_key
                     ))
+
+                row = cur.fetchone()
+
+                if row is None:
+                    cur.execute("""
+                        SELECT id, user_id, channel, recipient, message, status, created_at
+                        FROM notifications
+                        WHERE idempotency_key = %s
+                    """, (idempotency_key,))
+
+                    existing = cur.fetchone()
+
+                    if existing is None:
+                        return {"error": "Unable to retrieve existing notification"}, 500
+
+                    if (existing[1] != data["user_id"] or existing[2] != channel or existing[3] != recipient or existing[4] != message):
+                        return {
+                            "error": "Idempotency key already used with a different request"
+                        }, 409
+                    
+                    return {
+                        "message": "Notification already exists",
+                        "notification_id": str(existing[0]),
+                        "status": existing[5]
+                    }, 200
 
                 conn.commit()
 
