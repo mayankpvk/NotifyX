@@ -4,8 +4,29 @@ import uuid
 import psycopg
 import os
 from dotenv import load_dotenv
+from psycopg_pool import ConnectionPool
+import atexit
 
 load_dotenv()
+
+pool = ConnectionPool(                      #Pool connection min=2 max=10 ttl=5s
+    conninfo=(
+        f"host={os.getenv('DB_HOST')} "
+        f"dbname={os.getenv('DB_NAME')} "
+        f"user={os.getenv('DB_USER')} "
+        f"password={os.getenv('DB_PASSWORD')} "
+        f"port={os.getenv('DB_PORT')}"
+    ),
+    min_size=2,
+    max_size=10,
+    timeout=5,
+    open=True
+)
+
+with pool.connection() as conn:
+    with conn.cursor() as cur:
+        cur.execute("SELECT 1")
+        print("Connection Pool Test:", cur.fetchone())
 
 app = Flask(__name__)
 
@@ -56,7 +77,7 @@ def create_notification():
     notification_id = str(uuid.uuid4())
 
     try:
-        with get_db_connection() as conn:
+        with pool.connection() as conn:
             with conn.cursor() as cur:
 
                 cur.execute("""
@@ -85,7 +106,7 @@ def create_notification():
 def get_notification(notification_id):
 
     try:
-        with get_db_connection() as conn:
+        with pool.connection() as conn:
             with conn.cursor() as cur:
 
                 cur.execute("""
@@ -145,7 +166,7 @@ def get_all_notifications():
     offset = (page - 1) * limit
 
     try:
-        with get_db_connection() as conn:
+        with pool.connection() as conn:
             with conn.cursor() as cur:
                 if status:      #If the URL contains Status
                     cur.execute("""
@@ -197,7 +218,7 @@ def update_notification(notification_id):
         }, 400
 
     try:
-        with get_db_connection() as conn:
+        with pool.connection() as conn:
             with conn.cursor() as cur:
 
                 cur.execute("""
@@ -237,7 +258,7 @@ def update_notification(notification_id):
 def delete_notification(notification_id):
 
     try:
-        with get_db_connection() as conn:
+        with pool.connection() as conn:
             with conn.cursor() as cur:
 
                 cur.execute("""
@@ -263,7 +284,7 @@ def delete_notification(notification_id):
         return {"error": str(e)}, 500
 
 try:
-    conn = get_db_connection()
+    conn = pool.connection()
     print("Connected to PostgreSQL successfully!")
 
     conn.close()
@@ -274,3 +295,4 @@ except Exception as e:
 if __name__ == "__main__":
     app.run(debug=True)
 
+atexit.register(pool.close)
