@@ -7,9 +7,13 @@ from dotenv import load_dotenv
 from psycopg_pool import ConnectionPool
 import atexit
 import re
+import time
+from collections import defaultdict
 
 VALID_STATUSES = ["PENDING", "SENT", "FAILED"]
 VALID_CHANNELS = ["email", "sms", "push"]
+RATE_LIMIT = 10
+WINDOW_SIZE = 60
 
 load_dotenv()
 
@@ -42,6 +46,41 @@ def get_db_connection():
         password=os.getenv("DB_PASSWORD"),
         port=os.getenv("DB_PORT")
     )
+
+request_counts = defaultdict(list)
+
+def rate_limit():
+    client_ip = request.remote_addr
+    current_time = time.time()
+
+    # Remove requests older than 60 seconds
+    request_counts[client_ip] = [
+        timestamp
+        for timestamp in request_counts[client_ip]
+        if current_time - timestamp < WINDOW_SIZE
+    ]
+
+    # Check whether the client exceeded the limit
+    if len(request_counts[client_ip]) >= RATE_LIMIT:
+        return False
+
+    # Record this request
+    request_counts[client_ip].append(current_time)
+
+    return True
+
+
+@app.before_request
+def enforce_rate_limit():
+
+    # Apply rate limiting only to API endpoints
+    if request.path.startswith("/api/"):
+
+        if not rate_limit():
+            return {
+                "error": "Rate limit exceeded. Try again later."
+            }, 429
+
 
 # Home endpoint
 @app.route("/", methods=["GET"])
