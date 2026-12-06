@@ -9,6 +9,7 @@ import atexit
 import re
 import time
 from collections import defaultdict
+import redis
 
 VALID_STATUSES = ["PENDING", "SENT", "FAILED"]
 VALID_CHANNELS = ["email", "sms", "push"]
@@ -38,36 +39,47 @@ with pool.connection() as conn:
 
 app = Flask(__name__)
 
-def get_db_connection():
-    return psycopg.connect(
-        host=os.getenv("DB_HOST"),
-        dbname=os.getenv("DB_NAME"),
-        user=os.getenv("DB_USER"),
-        password=os.getenv("DB_PASSWORD"),
-        port=os.getenv("DB_PORT")
-    )
+redis_client = redis.Redis(
+    host="localhost",
+    port=6379,
+    decode_responses=True
+)
 
-request_counts = defaultdict(list)
+try:
+    redis_client.ping()
+    print("Redis connected successfully!")
+except redis.ConnectionError:
+    print("Redis connection failed!")
 
+
+#Used Lua Script so that the Redis INCR and EXPIRE run atomically
+RATE_LIMIT_SCRIPT = """
+local current = redis.call('INCR', KEYS[1])
+
+if current == 1 then
+    redis.call('EXPIRE', KEYS[1], ARGV[1])
+end
+
+return current
+"""
+
+#Limit the request sent by the client to 10 request per min
 def rate_limit():
     client_ip = request.remote_addr
-    current_time = time.time()
+    redis_key = f"rate_limit:{client_ip}"
 
-    # Remove requests older than 60 seconds
-    request_counts[client_ip] = [
-        timestamp
-        for timestamp in request_counts[client_ip]
-        if current_time - timestamp < WINDOW_SIZE
-    ]
+    request_count = redis_client.eval(
+        RATE_LIMIT_SCRIPT,
+        1,
+        redis_key,
+        WINDOW_SIZE
+    )
 
-    # Check whether the client exceeded the limit
-    if len(request_counts[client_ip]) >= RATE_LIMIT:
+    if request_count > RATE_LIMIT:
         return False
 
-    # Record this request
-    request_counts[client_ip].append(current_time)
-
     return True
+
 
 
 @app.before_request

@@ -9,7 +9,7 @@ URL = "http://127.0.0.1:5000/api/v1/notifications"
 
 headers = {
     "Content-Type": "application/json",
-    "Idempotency-Key": "notifyx-concurrent-002"
+    "Idempotency-Key": "notifyx-concurrent-003"
 }
 
 payload = {

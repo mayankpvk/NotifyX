@@ -129,3 +129,37 @@ SELECT
 FROM notifications n
 WHERE n.user_id = 1
 ORDER BY n.created_at DESC;
+-------------------------------------------------------
+-- Row Locking
+BEGIN;
+
+SELECT *
+FROM notifications
+WHERE user_id = 1
+LIMIT 1
+FOR UPDATE;
+
+COMMIT;
+--------------------------------------------------------
+-- Idempotency key
+ALTER TABLE notifications
+ADD COLUMN idempotency_key VARCHAR(255);
+
+CREATE UNIQUE INDEX idx_notifications_idempotency_key
+ON notifications(idempotency_key)
+WHERE idempotency_key IS NOT NULL
+
+SELECT column_name, data_type
+FROM information_schema.columns
+WHERE table_name = 'notifications'
+AND column_name = 'idempotency_key';
+
+SELECT
+    id,
+    idempotency_key,
+    message
+FROM notifications;
+
+SELECT id, idempotency_key, recipient, message
+FROM notifications
+WHERE idempotency_key = 'notifyx-concur-001';
