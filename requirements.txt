@@ -1,0 +1,4 @@
+Flask
+psycopg[binary,pool]
+python-dotenv
+redis
