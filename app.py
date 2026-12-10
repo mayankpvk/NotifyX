@@ -104,12 +104,18 @@ def home():
     }
 
 # Health endpoint
-@app.route("/health", methods=["GET"])
+@app.route("/health")
 def health():
+    redis_status = redis_client.ping()
+
+    with pool.connection() as conn:
+        conn.execute("SELECT 1").fetchone()
+
     return {
-        "service": "NotifyX",
-        "health": "Healthy"
-    }
+        "status": "healthy",
+        "redis": redis_status,
+        "postgres": True
+    }, 200
 
 # Create notification endpoint
 @app.route("/api/v1/notifications", methods=["POST"])
