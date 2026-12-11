@@ -1,4 +1,3 @@
-
 from flask import Flask, request
 import uuid
 import psycopg
@@ -10,6 +9,8 @@ import re
 import time
 from collections import defaultdict
 import redis
+import json
+from kafka import KafkaProducer
 
 VALID_STATUSES = ["PENDING", "SENT", "FAILED"]
 VALID_CHANNELS = ["email", "sms", "push"]
@@ -38,6 +39,11 @@ with pool.connection() as conn:
         print("Connection Pool Test:", cur.fetchone())
 
 app = Flask(__name__)
+
+kafka_producer = KafkaProducer(
+    bootstrap_servers="kafka:9092",
+    value_serializer=lambda data: json.dumps(data).encode("utf-8")
+)
 
 redis_client = redis.Redis(
     host=os.getenv("REDIS_HOST", "localhost"),
@@ -121,7 +127,7 @@ def health():
 @app.route("/api/v1/notifications", methods=["POST"])
 def create_notification():
 
-    idempotency_key = request.headers.get("Idempotency_key")
+    idempotency_key = request.headers.get("Idempotency-key")
     if not idempotency_key:
         return {
             "error": "Idempotency key header is required"
@@ -194,9 +200,9 @@ def create_notification():
                     """, (
                         notification_id,
                         data["user_id"],
-                        data["channel"],
-                        data["recipient"],
-                        data["message"],
+                        channel,
+                        recipient,
+                        message,
                         "PENDING",
                         idempotency_key
                     ))
@@ -226,13 +232,32 @@ def create_notification():
                         "status": existing[5]
                     }, 200
 
-                conn.commit()
-
-                return {
-                    "message": "Notification created successfully",
+                notification_event = {
                     "notification_id": notification_id,
+                    "user_id": data["user_id"],
+                    "channel": channel,
+                    "recipient": recipient,
+                    "message": message,
                     "status": "PENDING"
-                }, 201
+                }
+        try:
+            kafka_producer.send(
+                "notifications",
+                notification_event
+            ).get(timeout=10)
+
+        except Exception as kafka_error:
+            return {
+                "error": "Notification saved, but Kafka publishing failed",
+                "notification_id": notification_id
+            }, 503
+
+        return {
+            "message": "Notification created and published successfully",
+            "notification_id": notification_id,
+            "status": "PENDING"
+        }, 201        
+
     except Exception as e:
         return {"error": str(e)}, 500
 

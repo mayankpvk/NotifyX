@@ -2,3 +2,4 @@ Flask
 psycopg[binary,pool]
 python-dotenv
 redis
+kafka-python
