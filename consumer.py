@@ -2,6 +2,11 @@ import os
 import psycopg
 from kafka import KafkaConsumer
 import json
+import time
+from kafka import KafkaConsumer, KafkaProducer
+
+MAX_RETRIES = 3
+BASE_DELAY = 1
 
 def update_notification_status(notification_id, status):
     with psycopg.connect(
@@ -22,6 +27,31 @@ def update_notification_status(notification_id, status):
                 (status, notification_id)
             )
 
+def process_notification(notification):
+    for attempt in range(1, MAX_RETRIES + 1):
+
+        try:
+            print(f"Processing attempt {attempt}...")
+
+            # Simulate notification delivery
+            update_notification_status(
+                notification["notification_id"],
+                "SENT"
+            )
+
+            print("Notification successfully processed!")
+            return True
+
+        except Exception as e:
+            print(f"Attempt {attempt} failed: {e}")
+
+            if attempt < MAX_RETRIES:
+                delay = BASE_DELAY * (2 ** (attempt - 1))
+                print(f"Retrying in {delay} seconds...")
+                time.sleep(delay)
+
+    return False
+
 consumer = KafkaConsumer(
     "notifications",
     bootstrap_servers="kafka:9092",
@@ -29,6 +59,11 @@ consumer = KafkaConsumer(
     auto_offset_reset="earliest",
     enable_auto_commit=False,
     value_deserializer=lambda data: json.loads(data.decode("utf-8"))
+)
+
+dlq_producer = KafkaProducer(
+    bootstrap_servers="kafka:9092",
+    value_serializer=lambda data: json.dumps(data).encode("utf-8")
 )
 
 print("NotifyX Worker started. Waiting for notifications...")
@@ -40,20 +75,29 @@ try:
         print("\nNew notification received!")
         print("Notification ID:", notification["notification_id"])
 
-        try:
-            # Simulate successful notification processing
-            update_notification_status(
-                notification["notification_id"],
-                "SENT"
-            )
+        success = process_notification(notification)
 
-            print("Notification status updated to SENT")
-
-            # Commit Kafka offset only after successful processing
+        if success:
+            print("Notification delivered successfully.")
             consumer.commit()
 
-        except Exception as e:
-            print("Processing failed:", e)
+        else:
+            print("Maximum retries reached. Sending to DLQ...")
+
+            dlq_event = {
+                **notification,
+                "failure_reason": "Maximum retry attempts exceeded",
+                "max_retries": MAX_RETRIES
+            }
+
+            dlq_producer.send(
+                "notifications-dlq",
+                dlq_event
+            ).get(timeout=10)
+
+            print("Message successfully moved to DLQ.")
+
+            consumer.commit()
 
 except KeyboardInterrupt:
     print("\nWorker shutting down...")
