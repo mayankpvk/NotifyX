@@ -39,6 +39,8 @@ def process_notification(notification):
                 "SENT"
             )
 
+            # raise Exception("Simulated email provider failure")
+
             print("Notification successfully processed!")
             return True
 
@@ -50,6 +52,12 @@ def process_notification(notification):
                 print(f"Retrying in {delay} seconds...")
                 time.sleep(delay)
 
+    update_notification_status(
+        notification["notification_id"],
+        "FAILED"
+    )
+
+    print("Notification marked as FAILED in PostgreSQL.")
     return False
 
 consumer = KafkaConsumer(
