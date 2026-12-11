@@ -1,6 +1,5 @@
 import os
 import psycopg
-from kafka import KafkaConsumer
 import json
 import time
 from kafka import KafkaConsumer, KafkaProducer
@@ -27,7 +26,84 @@ def update_notification_status(notification_id, status):
                 (status, notification_id)
             )
 
+def get_notification_status(notification_id):
+    with psycopg.connect(
+        host=os.getenv("DB_HOST"),
+        dbname=os.getenv("DB_NAME"),
+        user=os.getenv("DB_USER"),
+        password=os.getenv("DB_PASSWORD"),
+        port=os.getenv("DB_PORT")
+    ) as conn:
+
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT status
+                FROM notifications
+                WHERE id = %s
+                """,
+                (notification_id,)
+            )
+
+            row = cur.fetchone()
+
+            if row is None:
+                return None
+
+            return row[0]
+
+def claim_notification(notification_id):
+    with psycopg.connect(
+        host=os.getenv("DB_HOST"),
+        dbname=os.getenv("DB_NAME"),
+        user=os.getenv("DB_USER"),
+        password=os.getenv("DB_PASSWORD"),
+        port=os.getenv("DB_PORT")
+    ) as conn:
+
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE notifications
+                SET status = 'PROCESSING'
+                WHERE id = %s
+                AND status = 'PENDING'
+                RETURNING id
+                """,
+                (notification_id,)
+            )
+
+            row = cur.fetchone()
+
+            return row is not None
+
 def process_notification(notification):
+    notification_id = notification["notification_id"]
+
+    status = get_notification_status(notification_id)
+
+    if status == "SENT":
+        print("Notification already processed. Skipping duplicate.")
+        return True
+
+    if status == "FAILED":
+        print("Notification has already failed. Skipping duplicate.")
+        return True
+
+    if status is None:
+        print("Notification not found in database.")
+        return True
+
+    if status == "PROCESSING":
+        print("Notification is already being processed. Skipping duplicate.")
+        return True
+
+    claimed = claim_notification(notification_id)
+
+    if not claimed:
+        print("Could not claim notification. Another worker may have claimed it.")
+        return True
+    
     for attempt in range(1, MAX_RETRIES + 1):
 
         try:
@@ -112,3 +188,4 @@ except KeyboardInterrupt:
 
 finally:
     consumer.close()
+    dlq_producer.close()
