@@ -3,6 +3,9 @@ import psycopg
 import json
 import time
 from kafka import KafkaConsumer, KafkaProducer
+import uuid
+
+WORKER_ID = str(uuid.uuid4())
 
 MAX_RETRIES = 3
 BASE_DELAY = 1
@@ -20,11 +23,14 @@ def update_notification_status(notification_id, status):
             cur.execute(
                 """
                 UPDATE notifications
-                SET status = %s
-                WHERE id = %s
+                SET status = %s, processing_started_at = NULL, processing_owner = NULL
+                WHERE id = %s and status = "PROCESSING" and processing_owner = %s returning id
                 """,
-                (status, notification_id)
+                (status, notification_id, WORKER_ID)
             )
+            row = cur.fetchone()
+            if row is None:
+                raise Exception("Worker no longer owns this notification")
 
 def get_notification_status(notification_id):
     with psycopg.connect(
@@ -65,12 +71,12 @@ def claim_notification(notification_id):
             cur.execute(
                 """
                 UPDATE notifications
-                SET status = 'PROCESSING', processing_started_at = CURRENT_TIMESTAMP
+                SET status = 'PROCESSING', processing_started_at = CURRENT_TIMESTAMP, processing_owner = %s
                 WHERE id = %s
                 AND status = 'PENDING'
                 RETURNING id
                 """,
-                (notification_id,)
+                (WORKER_ID, notification_id)
             )
 
             row = cur.fetchone()
@@ -92,7 +98,8 @@ def recover_stuck_notifications():
                 """
                 UPDATE notifications
                 SET status = 'PENDING',
-                    processing_started_at = NULL
+                    processing_started_at = NULL,
+                    processing_owner = NULL
                 WHERE status = 'PROCESSING'
                 AND processing_started_at < CURRENT_TIMESTAMP - INTERVAL '5 minutes'
                 RETURNING id

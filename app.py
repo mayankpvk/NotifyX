@@ -12,6 +12,7 @@ import redis
 import json
 from kafka import KafkaProducer
 
+
 VALID_STATUSES = ["PENDING", "SENT", "FAILED"]
 VALID_CHANNELS = ["email", "sms", "push"]
 RATE_LIMIT = 10
