@@ -65,7 +65,7 @@ def claim_notification(notification_id):
             cur.execute(
                 """
                 UPDATE notifications
-                SET status = 'PROCESSING'
+                SET status = 'PROCESSING', processing_started_at = CURRENT_TIMESTAMP
                 WHERE id = %s
                 AND status = 'PENDING'
                 RETURNING id
@@ -76,6 +76,32 @@ def claim_notification(notification_id):
             row = cur.fetchone()
 
             return row is not None
+
+
+def recover_stuck_notifications():
+    with psycopg.connect(
+        host=os.getenv("DB_HOST"),
+        dbname=os.getenv("DB_NAME"),
+        user=os.getenv("DB_USER"),
+        password=os.getenv("DB_PASSWORD"),
+        port=os.getenv("DB_PORT")
+    ) as conn:
+
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE notifications
+                SET status = 'PENDING',
+                    processing_started_at = NULL
+                WHERE status = 'PROCESSING'
+                AND processing_started_at < CURRENT_TIMESTAMP - INTERVAL '5 minutes'
+                RETURNING id
+                """
+            )
+
+            recovered = cur.fetchall()
+
+            return recovered
 
 def process_notification(notification):
     notification_id = notification["notification_id"]
@@ -136,56 +162,72 @@ def process_notification(notification):
     print("Notification marked as FAILED in PostgreSQL.")
     return False
 
-consumer = KafkaConsumer(
-    "notifications",
-    bootstrap_servers="kafka:9092",
-    group_id="notifyx-workers",
-    auto_offset_reset="earliest",
-    enable_auto_commit=False,
-    value_deserializer=lambda data: json.loads(data.decode("utf-8"))
-)
 
-dlq_producer = KafkaProducer(
-    bootstrap_servers="kafka:9092",
-    value_serializer=lambda data: json.dumps(data).encode("utf-8")
-)
+def main():
+    consumer = KafkaConsumer(
+        "notifications",
+        bootstrap_servers="kafka:9092",
+        group_id="notifyx-workers",
+        auto_offset_reset="earliest",
+        enable_auto_commit=False,
+        value_deserializer=lambda data: json.loads(data.decode("utf-8"))
+    )
 
-print("NotifyX Worker started. Waiting for notifications...")
+    dlq_producer = KafkaProducer(
+        bootstrap_servers="kafka:9092",
+        value_serializer=lambda data: json.dumps(data).encode("utf-8")
+    )
 
-try:
-    for message in consumer:
-        notification = message.value
+    print("NotifyX Worker started. Waiting for notifications...")
 
-        print("\nNew notification received!")
-        print("Notification ID:", notification["notification_id"])
+    recovered = recover_stuck_notifications()
 
-        success = process_notification(notification)
+    if recovered:
+        print(f"Recovered {len(recovered)} stuck notifications.")
 
-        if success:
-            print("Notification delivered successfully.")
-            consumer.commit()
+        for row in recovered:
+            print("Recovered notification:", row[0])
+    else:
+        print("No stuck notifications found.")
 
-        else:
-            print("Maximum retries reached. Sending to DLQ...")
+    try:
+        for message in consumer:
+            notification = message.value
 
-            dlq_event = {
-                **notification,
-                "failure_reason": "Maximum retry attempts exceeded",
-                "max_retries": MAX_RETRIES
-            }
+            print("\nNew notification received!")
+            print("Notification ID:", notification["notification_id"])
 
-            dlq_producer.send(
-                "notifications-dlq",
-                dlq_event
-            ).get(timeout=10)
+            success = process_notification(notification)
 
-            print("Message successfully moved to DLQ.")
+            if success:
+                print("Notification delivered successfully.")
+                consumer.commit()
 
-            consumer.commit()
+            else:
+                print("Maximum retries reached. Sending to DLQ...")
 
-except KeyboardInterrupt:
-    print("\nWorker shutting down...")
+                dlq_event = {
+                    **notification,
+                    "failure_reason": "Maximum retry attempts exceeded",
+                    "max_retries": MAX_RETRIES
+                }
 
-finally:
-    consumer.close()
-    dlq_producer.close()
+                dlq_producer.send(
+                    "notifications-dlq",
+                    dlq_event
+                ).get(timeout=10)
+
+                print("Message successfully moved to DLQ.")
+                consumer.commit()
+
+    except KeyboardInterrupt:
+        print("\nWorker shutting down...")
+
+    finally:
+        consumer.close()
+        dlq_producer.close()
+
+
+if __name__ == "__main__":
+    main()
+
